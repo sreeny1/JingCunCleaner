@@ -26,6 +26,20 @@
 
 访问 [Releases 页面](https://github.com/sreeny1/JingCunCleaner/releases/latest)，下载最新版 APK 后手动安装。
 
+### 方式 1b：国内/车机网络镜像直链（GitHub 直连慢或失败时）
+
+把最新版资产地址加镜像前缀即可（链接始终指向最新版，不会过期）：
+
+```
+https://ghfast.top/https://github.com/sreeny1/JingCunCleaner/releases/latest/download/app-release.apk
+https://gh-proxy.com/https://github.com/sreeny1/JingCunCleaner/releases/latest/download/app-release.apk
+```
+
+> **重要**：应用版本低于 **v3.5.4** 时，应用内 OTA 因旧镜像池失效无法使用
+> （修复版本无法通过坏掉的下载器自举到达，属结构性限制）——请用上面任一
+> 链接**手动下载安装一次**，之后应用内 OTA 即恢复正常。安装前可用 sha256
+> 校验下载文件（与 GitHub API 资产 digest 比对）。
+
 ### 方式 2：从源码构建
 
 ```bash
