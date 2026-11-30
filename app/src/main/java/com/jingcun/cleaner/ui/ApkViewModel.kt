@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -50,8 +51,12 @@ data class OrganizeUiState(
     val selectedVolume: String? = null,
     /** 正在清理重复文件（删除前逐个校验同应用/同版本/同签名） */
     val cleaning: Boolean = false,
+    /** 正在清理归纳目录内的旧版本（每组保留最新版） */
+    val cleaningOld: Boolean = false,
     /** 最近一次清理结果消息（重扫后保留展示，直到下次清理更新） */
     val cleanMessage: String = "",
+    /** 最近一次旧版本清理结果消息 */
+    val cleanOldMessage: String = "",
 )
 
 // ==================== 应用提取状态 ====================
@@ -100,6 +105,14 @@ class ApkViewModel(app: Application) : AndroidViewModel(app) {
     private val _organizeState = MutableStateFlow(OrganizeUiState())
     val organizeState: StateFlow<OrganizeUiState> = _organizeState.asStateFlow()
     private var organizeJob: Job? = null
+
+    /**
+     * 归纳目录内「同应用多版本」分组（清理旧版本功能的预览数据源）。
+     * 纯内存分组、随扫描结果自动更新，无需单独扫描。
+     */
+    val oldVersionGroups: StateFlow<List<ApkOrganizer.VersionGroup>> =
+        organizeState.map { ApkOrganizer.groupOldVersions(it.apks) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     /** 进入页面是否自动扫描过（防切页重复扫描） */
     private var autoScanRequested = false
 
@@ -194,7 +207,9 @@ class ApkViewModel(app: Application) : AndroidViewModel(app) {
     /** 扫描所有存储卷中的 APK 文件（force=false 优先用缓存秒出列表，force=true 强制全盘重扫） */
     fun scanApks(force: Boolean = false) {
         val current = _organizeState.value
-        if (current.phase == OrganizePhase.SCANNING || current.phase == OrganizePhase.ORGANIZING || current.cleaning) return
+        if (current.phase == OrganizePhase.SCANNING || current.phase == OrganizePhase.ORGANIZING ||
+            current.cleaning || current.cleaningOld
+        ) return
         autoScanRequested = true
         val old = organizeJob
         organizeJob = viewModelScope.launch {
@@ -300,7 +315,7 @@ class ApkViewModel(app: Application) : AndroidViewModel(app) {
     /** 一键归纳：将勾选且属于当前卷筛选的 APK 移动/复制到「APK归纳」目录并重命名 */
     fun organizeAllApks() {
         val s = _organizeState.value
-        if (s.phase != OrganizePhase.READY || s.apks.isEmpty() || s.cleaning) return
+        if (s.phase != OrganizePhase.READY || s.apks.isEmpty() || s.cleaning || s.cleaningOld) return
         val targets = s.apks.filter {
             it.sourceFile.absolutePath in s.selectedPaths &&
                 !it.inTargetDir &&
@@ -351,7 +366,7 @@ class ApkViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun cleanDuplicates() {
         val s = _organizeState.value
-        if (s.phase != OrganizePhase.READY || s.cleaning || s.apks.isEmpty()) return
+        if (s.phase != OrganizePhase.READY || s.cleaning || s.cleaningOld || s.apks.isEmpty()) return
         val targets = s.apks.filter {
             it.alreadyOrganized && !it.inTargetDir &&
                 (s.selectedVolume == null || it.volumeName == s.selectedVolume)
@@ -384,6 +399,51 @@ class ApkViewModel(app: Application) : AndroidViewModel(app) {
                 _organizeState.value = _organizeState.value.copy(
                     cleaning = false,
                     cleanMessage = "清理失败：${e.message ?: e.javaClass.simpleName}",
+                )
+            }
+        }
+    }
+
+    /**
+     * 清理归纳目录内的旧版本与冗余副本：每个分组保留 versionCode 最高的一个。
+     * 删除前由 [ApkOrganizer.deleteOldVersionFile] 逐个复验包名与版本；
+     * 完成后清缓存并强制重扫刷新列表。
+     */
+    fun cleanOldVersions() {
+        val s = _organizeState.value
+        val groups = oldVersionGroups.value
+        if (s.phase != OrganizePhase.READY || s.cleaning || s.cleaningOld || groups.isEmpty()) return
+        _organizeState.update { it.copy(cleaningOld = true, cleanOldMessage = "") }
+        val old = organizeJob
+        organizeJob = viewModelScope.launch {
+            old?.cancelAndJoin()
+            try {
+                val total = groups.sumOf { it.oldCount }
+                var deleted = 0
+                for (g in groups) {
+                    for (o in g.olds) {
+                        if (apkOrganizer.deleteOldVersionFile(o, g.packageName, g.keep.versionCode)) deleted++
+                    }
+                }
+                runCatching { apkOrganizer.clearScanCache() }
+                _organizeState.value = _organizeState.value.copy(
+                    cleaningOld = false,
+                    cleanOldMessage = when {
+                        deleted == total -> "已清理 $deleted 个旧版本/冗余副本，每组保留最新版"
+                        deleted == 0 -> "未清理：文件复验未通过或删除被系统限制，已全部保留"
+                        else -> "已清理 $deleted / $total 个，其余删除失败或文件已被移动" +
+                            "（卓易通等兼容环境可能限制删除，可在文件管理器「兼容应用数据」内手动删除）"
+                    },
+                )
+                // 清理后强制重扫，列表与分组立即反映最新状态
+                scanApks(force = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _organizeState.value = _organizeState.value.copy(cleaningOld = false)
+                throw e
+            } catch (e: Throwable) {
+                _organizeState.value = _organizeState.value.copy(
+                    cleaningOld = false,
+                    cleanOldMessage = "清理失败：${e.message ?: e.javaClass.simpleName}",
                 )
             }
         }

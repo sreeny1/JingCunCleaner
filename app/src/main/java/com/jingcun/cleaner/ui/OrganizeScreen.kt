@@ -94,10 +94,12 @@ import com.jingcun.cleaner.util.formatBytes
 fun OrganizeScreen() {
     val vm: ApkViewModel = viewModel()
     val state by vm.organizeState.collectAsState()
+    val oldGroups by vm.oldVersionGroups.collectAsState()
     val context = LocalContext.current
 
     var showGrantOptions by rememberSaveable { mutableStateOf(false) }
     var showCleanConfirm by rememberSaveable { mutableStateOf(false) }
+    var showCleanOldConfirm by rememberSaveable { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -194,14 +196,21 @@ fun OrganizeScreen() {
                     }
                     item { SummaryCard(state, onSelectAll = { vm.selectAll(it) }, onRescan = { vm.scanApks(force = true) }) }
                     // 最近一次清理结果消息（清理后自动重扫，消息保留在此展示）
-                    if (state.cleanMessage.isNotEmpty()) {
+                    val cleanMsgs = listOf(state.cleanMessage, state.cleanOldMessage).filter { it.isNotEmpty() }
+                    if (cleanMsgs.isNotEmpty()) {
                         item(key = "cleanMsg") {
-                            Text(
-                                state.cleanMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Column(
                                 modifier = Modifier.padding(horizontal = 4.dp),
-                            )
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                cleanMsgs.forEach {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                     item {
@@ -230,6 +239,31 @@ fun OrganizeScreen() {
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         "清理重复文件（${filteredApks(state).count { it.alreadyOrganized }}）",
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // 清理旧版本：归纳目录内同应用多版本，每组保留最新版，一键清理旧版本与冗余副本
+                    if (oldGroups.isNotEmpty()) {
+                        val oldTotal = oldGroups.sumOf { it.oldCount }
+                        item(key = "cleanOld") {
+                            OutlinedButton(
+                                onClick = { showCleanOldConfirm = true },
+                                enabled = !state.cleaning && !state.cleaningOld,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                            ) {
+                                if (state.cleaningOld) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("正在清理旧版本…", fontWeight = FontWeight.Bold)
+                                } else {
+                                    Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "清理旧版本（$oldTotal）",
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
@@ -331,6 +365,39 @@ fun OrganizeScreen() {
             },
             dismissButton = {
                 TextButton(onClick = { showCleanConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    // 清理旧版本确认框：说明保留策略与示例，明确不可恢复
+    if (showCleanOldConfirm) {
+        val oldTotal = oldGroups.sumOf { it.oldCount }
+        val preview = oldGroups.take(3).joinToString("、") { g ->
+            "${g.appName} 保留 ${g.keep.versionName.ifBlank { "v${g.keep.versionCode}" }}"
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showCleanOldConfirm = false },
+            title = { Text("清理旧版本", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "「${ApkOrganizer.TARGET_DIR_NAME}」目录内同一应用存在多个版本。" +
+                        "每个应用仅保留版本号最高的一个，删除其余 $oldTotal 个旧版本与冗余副本" +
+                        (if (preview.isNotBlank()) "（如：$preview）" else "") +
+                        "。\n\n损坏包、XAPK 容器不参与清理；删除前逐个复验包名与版本；删除后不可恢复。" +
+                        "卓易通等兼容环境删除可能受限，失败项会如实提示。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCleanOldConfirm = false
+                    vm.cleanOldVersions()
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCleanOldConfirm = false }) { Text("取消") }
             },
         )
     }

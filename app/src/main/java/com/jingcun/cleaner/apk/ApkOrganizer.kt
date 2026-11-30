@@ -69,6 +69,16 @@ class ApkOrganizer(private val context: Context) {
         val reason: String = "",
     )
 
+    /** 归纳目录内同应用多版本分组：keep=保留的最新版；olds=旧版本与同版本冗余副本 */
+    data class VersionGroup(
+        val appName: String,
+        val packageName: String,
+        val keep: ApkInfo,
+        val olds: List<ApkInfo>,
+    ) {
+        val oldCount: Int get() = olds.size
+    }
+
     data class Progress(val scanned: Int, val total: Int, val currentName: String)
 
     companion object {
@@ -78,6 +88,36 @@ class ApkOrganizer(private val context: Context) {
         private val APK_EXTS = setOf("apk", "apks", "xapk", "apkm")
         /** 扫描时跳过的系统/私有目录名 */
         private val SKIP_DIRS = setOf("Android", "proc", "sys", "dev", "data", "lost+found")
+        /** 文件名 (n) 序号后缀（重复归纳副本标记，如 微信8.12.1(1).apk） */
+        private val DUP_SUFFIX = Regex("\\(\\d+\\)")
+
+        /**
+         * 归纳目录内「同应用多版本」去重分组（清理旧版本功能的预览数据源）。
+         *
+         * 规则（宁可不删，不可误删）：
+         * - 仅参与：位于归纳目标目录内、元信息可解析、包名非空的文件
+         *   （XAPK 容器/损坏包一律不参与、不删除）
+         * - 按包名分组，避免同名不同包（如国内版与 Play 版）被误合并
+         * - 每组保留 versionCode 最高的一个；同 versionCode 时保留文件名
+         *   不带 (n) 序号的原文件；其余旧版本与冗余副本进入 olds
+         */
+        fun groupOldVersions(apks: List<ApkInfo>): List<VersionGroup> =
+            apks.asSequence()
+                .filter { it.inTargetDir && it.recognized && it.packageName.isNotBlank() }
+                .groupBy { it.packageName }
+                .mapNotNull { (pkg, list) ->
+                    if (list.size < 2) return@mapNotNull null
+                    val sorted = list.sortedWith(
+                        compareByDescending<ApkInfo> { it.versionCode }
+                            .thenByDescending { it.versionName }
+                            .thenBy { DUP_SUFFIX.containsMatchIn(it.targetName) }
+                            .thenBy { it.targetName },
+                    )
+                    val keep = sorted.first()
+                    VersionGroup(keep.appName, pkg, keep, sorted.drop(1))
+                }
+                .sortedBy { it.appName }
+                .toList()
     }
 
     /** 归纳目标目录：/storage/emulated/0/APK归纳 */
@@ -370,6 +410,23 @@ class ApkOrganizer(private val context: Context) {
         if (!isSameAppVersion(apk, target)) return@withContext false
         FileOps.deleteFile(apk.sourceFile, shizukuDeleter).ok
     }
+
+    /**
+     * 删除归纳目录内的旧版本文件（「清理旧版本」功能，删除前逐个复验）。
+     * 复验三条件任一不满足即拒绝删除，防止扫描后文件被移动/替换导致误删：
+     * ① 文件仍可解析出元信息 ② 包名与分组一致 ③ versionCode 不高于保留版本。
+     * 走 [FileOps.deleteFile] 回退链（卓易通等兼容环境需 Shizuku 兜底）。
+     */
+    suspend fun deleteOldVersionFile(apk: ApkInfo, expectedPackage: String, keepVersionCode: Long): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!apk.sourceFile.exists()) return@withContext false
+            val pi = runCatching {
+                context.packageManager.getPackageArchiveInfo(apk.sourceFile.absolutePath, PackageManager.GET_META_DATA)
+            }.getOrNull() ?: return@withContext false
+            if (pi?.packageName != expectedPackage) return@withContext false
+            if (PackageInfoCompat.getLongVersionCode(pi) > keepVersionCode) return@withContext false
+            FileOps.deleteFile(apk.sourceFile, shizukuDeleter).ok
+        }
 
     /** 归纳目标目录路径 */
     fun targetDir(): File = targetDir
