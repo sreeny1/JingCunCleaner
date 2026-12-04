@@ -30,11 +30,18 @@ enum class ThemeMode(val title: String, val desc: String) {
     SYSTEM("跟随系统", "随系统深色模式自动切换"),
 }
 
+/** 启动首页：文件管理器（v4.0 默认）或 APK 工具 */
+enum class HomePage(val title: String, val desc: String) {
+    FILES("文件", "启动进入文件管理器（浏览/U盘/APK 分类）"),
+    APK("APK工具", "启动进入 APK 归纳（v3.x 行为）"),
+}
+
 /** 应用设置 */
 data class AppSettings(
     val apkOrganizeMode: ApkOrganizeMode = ApkOrganizeMode.MOVE,
     val screenOrientation: ScreenOrientation = ScreenOrientation.AUTO,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val homePage: HomePage = HomePage.FILES,
 )
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
@@ -44,6 +51,7 @@ class SettingsRepository(private val context: Context) {
         val APK_MODE = stringPreferencesKey("apk_organize_mode")
         val SCREEN_ORIENTATION = stringPreferencesKey("screen_orientation")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val HOME_PAGE = stringPreferencesKey("home_page")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data
@@ -59,6 +67,9 @@ class SettingsRepository(private val context: Context) {
                 themeMode = runCatching {
                     ThemeMode.valueOf(p[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name)
                 }.getOrDefault(ThemeMode.SYSTEM),
+                homePage = runCatching {
+                    HomePage.valueOf(p[Keys.HOME_PAGE] ?: HomePage.FILES.name)
+                }.getOrDefault(HomePage.FILES),
             )
         }
 
@@ -70,4 +81,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setThemeMode(v: ThemeMode) =
         context.dataStore.edit { it[Keys.THEME_MODE] = v.name }
+
+    suspend fun setHomePage(v: HomePage) =
+        context.dataStore.edit { it[Keys.HOME_PAGE] = v.name }
 }

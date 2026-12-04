@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jingcun.cleaner.data.ApkOrganizeMode
+import com.jingcun.cleaner.data.HomePage
 import com.jingcun.cleaner.data.ScreenOrientation
 import com.jingcun.cleaner.data.ThemeMode
 import com.jingcun.cleaner.util.formatBytes
@@ -92,6 +93,22 @@ fun SettingsScreen() {
                             )
                         }
                     }
+                }
+            }
+            // 启动首页（v4.0：文件管理器为默认首页，可切回 APK 工具优先）
+            item {
+                SettingCard("启动首页", "打开应用时首先展示的页面") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HomePage.entries.forEach { page ->
+                            FilterChip(
+                                selected = settings.homePage == page,
+                                onClick = { vm.setHomePage(page) },
+                                label = { Text(page.title) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(settings.homePage.desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             // 屏幕方向（车机/平板实用）
@@ -166,8 +183,8 @@ private fun AboutCard(versionName: String, deviceNote: String? = null) {
                 }
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text("APK归纳", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("版本 v$versionName", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("净存文件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("车机文件管理器 · 内置 APK 工具链 · 版本 v$versionName", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Spacer(Modifier.height(12.dp))

@@ -679,10 +679,34 @@ class ApkViewModel(app: Application) : AndroidViewModel(app) {
         return if (v != null) "已适配比亚迪 DiLink $v 车机" else "已适配比亚迪车机"
     }
 
+    // ---- 文件页桥接（v4.0）----
+
+    /** Shizuku（shell 身份）删除兜底：注入给 FileViewModel 的删除回退链（suspend 通道） */
+    suspend fun deleteViaShizuku(path: String): Boolean =
+        runCatching { appExtractor.deleteViaShizuku(path) }.getOrDefault(false)
+
+    /** 从文件页/分类列表直接安装 APK 文件（调起系统安装器；提示信息复用 libraryState.installMessage） */
+    fun installApkFile(file: java.io.File) {
+        when (updateInstaller.install(file)) {
+            UpdateInstaller.InstallResult.Started -> {
+                _libraryState.value = LibraryUiState()
+            }
+            UpdateInstaller.InstallResult.NeedInstallPermission -> {
+                _libraryState.value = LibraryUiState(
+                    installMessage = "需授权「安装未知应用」权限，请在系统设置允许后重试",
+                )
+            }
+            UpdateInstaller.InstallResult.NoInstaller -> {
+                _libraryState.value = LibraryUiState(installMessage = "无法调起系统安装器")
+            }
+        }
+    }
+
     // ---- 设置 ----
     fun setApkOrganizeMode(v: ApkOrganizeMode) = viewModelScope.launch { settingsRepo.setApkOrganizeMode(v) }
     fun setScreenOrientation(v: ScreenOrientation) = viewModelScope.launch { settingsRepo.setScreenOrientation(v) }
     fun setThemeMode(v: ThemeMode) = viewModelScope.launch { settingsRepo.setThemeMode(v) }
+    fun setHomePage(v: com.jingcun.cleaner.data.HomePage) = viewModelScope.launch { settingsRepo.setHomePage(v) }
 
     // ---- OTA 在线更新 ----
     /** OTA 更新状态机：空闲/检查中/有新版本/下载中/已下载/出错 */

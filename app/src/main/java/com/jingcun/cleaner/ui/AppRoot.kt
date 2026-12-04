@@ -17,7 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.AlertDialog
@@ -37,6 +37,7 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -49,15 +50,15 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.jingcun.cleaner.util.formatBytes
 
-/** 顶部级目的地：归纳 / 提取 / 设置 */
+/** 顶部级目的地：文件（新首页）/ APK（归纳+APK库）/ 提取 / 设置 */
 sealed class TopDest(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    data object Organize : TopDest("organize", "归纳", Icons.Filled.Inventory2)
+    data object Files : TopDest("files", "文件", Icons.Filled.Folder)
+    data object Apk : TopDest("apk", "APK", Icons.Filled.Apps)
     data object Extract : TopDest("extract", "提取", Icons.Filled.Smartphone)
-    data object Library : TopDest("library", "APK库", Icons.Filled.Apps)
     data object Settings : TopDest("settings", "设置", Icons.Filled.Settings)
 }
 
-private val topDestinations = listOf(TopDest.Organize, TopDest.Extract, TopDest.Library, TopDest.Settings)
+private val topDestinations = listOf(TopDest.Files, TopDest.Apk, TopDest.Extract, TopDest.Settings)
 
 /** 是否宽屏（平板/车机）→ 侧边 Rail 导航；窄屏用底部 Bar */
 fun WindowSizeClass.isWide(): Boolean = widthSizeClass != WindowWidthSizeClass.Compact
@@ -70,9 +71,16 @@ fun WindowSizeClass.isWide(): Boolean = widthSizeClass != WindowWidthSizeClass.C
 fun AppRoot(windowSizeClass: WindowSizeClass) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: TopDest.Organize.route
     val vm: ApkViewModel = viewModel()
     val updateState by vm.updateState.collectAsState()
+    val settings by vm.settings.collectAsState()
+    // 首页设置：文件（v4.0 默认）或 APK 工具（v3.x 行为）
+    val startRoute = if (settings.homePage == com.jingcun.cleaner.data.HomePage.FILES) {
+        TopDest.Files.route
+    } else {
+        TopDest.Apk.route
+    }
+    val currentRoute = backStackEntry?.destination?.route ?: startRoute
 
     NavigationSuiteScaffold(
         navigationSuiteItems = {
@@ -83,7 +91,7 @@ fun AppRoot(windowSizeClass: WindowSizeClass) {
                     onClick = {
                         if (!selected) {
                             navController.navigate(dest.route) {
-                                popUpTo(TopDest.Organize.route) { saveState = true }
+                                popUpTo(startRoute) { saveState = true }
                                 launchSingleTop = true
                                 restoreState = true
                             }
@@ -98,28 +106,60 @@ fun AppRoot(windowSizeClass: WindowSizeClass) {
         layoutType = if (windowSizeClass.isWide()) NavigationSuiteType.NavigationRail
                      else NavigationSuiteType.NavigationBar,
     ) {
-        NavHost(
-            navController = navController,
-            startDestination = TopDest.Organize.route,
-            modifier = Modifier.fillMaxSize(),
-            // M3 Expressive 风格页面转场：弹性滑动 + 淡入
-            enterTransition = {
-                slideInHorizontally(
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    initialOffsetX = { it / 8 },
-                ) + fadeIn(spring(stiffness = Spring.StiffnessMedium))
-            },
-            exitTransition = { fadeOut(spring(stiffness = Spring.StiffnessMedium)) },
-        ) {
-            composable(TopDest.Organize.route) { OrganizeScreen() }
-            composable(TopDest.Extract.route) { ExtractScreen() }
-            composable(TopDest.Library.route) { LibraryScreen() }
-            composable(TopDest.Settings.route) { SettingsScreen() }
+        // key(startRoute)：首页设置变更时重建 NavHost，使新首页立即生效
+        androidx.compose.runtime.key(startRoute) {
+            NavHost(
+                navController = navController,
+                startDestination = startRoute,
+                modifier = Modifier.fillMaxSize(),
+                // M3 Expressive 风格页面转场：弹性滑动 + 淡入
+                enterTransition = {
+                    slideInHorizontally(
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        initialOffsetX = { it / 8 },
+                    ) + fadeIn(spring(stiffness = Spring.StiffnessMedium))
+                },
+                exitTransition = { fadeOut(spring(stiffness = Spring.StiffnessMedium)) },
+            ) {
+                composable(TopDest.Files.route) { com.jingcun.cleaner.ui.files.FilesScreen(isWide = windowSizeClass.isWide()) }
+                composable(TopDest.Apk.route) { ApkScreen() }
+                composable(TopDest.Extract.route) { ExtractScreen() }
+                composable(TopDest.Settings.route) { SettingsScreen() }
+            }
         }
     }
 
     // 全局 OTA 更新弹窗：仅在有新版本/下载中/已下载时弹出
     UpdateDialog(vm = vm, state = updateState)
+}
+
+/**
+ * APK 工具页：归纳 + APK库 两个子页合一（v4.0 导航由四页承载，零回归保留原功能）。
+ * 子页选择记忆在 rememberSaveable，进程内切换标签不丢失。
+ */
+@Composable
+private fun ApkScreen() {
+    var subPage by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("organize") }
+    androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxSize()) {
+        androidx.compose.foundation.layout.Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+        ) {
+            androidx.compose.material3.FilterChip(
+                selected = subPage == "organize",
+                onClick = { subPage = "organize" },
+                label = { Text("归纳") },
+            )
+            androidx.compose.material3.FilterChip(
+                selected = subPage == "library",
+                onClick = { subPage = "library" },
+                label = { Text("APK库") },
+            )
+        }
+        androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
+            if (subPage == "library") LibraryScreen() else OrganizeScreen()
+        }
+    }
 }
 
 /**
