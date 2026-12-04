@@ -795,7 +795,11 @@ class ApkViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 updateInstaller.cleanDownloaded()
-                _updateState.value = UpdateUiState()
+                // 仅在仍处于「下载中」时重置：用户主动取消（dismissUpdate）已把状态转为
+                // AVAILABLE + dialogDismissed，此处不得整体覆盖丢失「发现新版本」信息
+                if (_updateState.value.phase == UpdatePhase.DOWNLOADING) {
+                    _updateState.value = UpdateUiState()
+                }
                 throw e
             } catch (e: Throwable) {
                 _updateState.value = _updateState.value.copy(

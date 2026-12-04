@@ -126,22 +126,23 @@ class FileViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         refreshVolumes()
-        // 热插拔：插拔事件 → 重枚举卷；当前卷被拔出时自动回落主存储
+        // 热插拔：插拔事件 → 重枚举卷；当前卷被拔出时自动回落主存储。
+        // 用路径集合差集判断增/删：一拔一插同时发生（size 相等）也能检测到移除
         unregisterHotPlug = runCatching {
             volumeManager.addListener {
-                val before = _uiState.value.volumes.size
+                val before = _uiState.value.volumes.map { it.dir.absolutePath }.toSet()
                 refreshVolumes()
-                val after = _uiState.value.volumes
-                if (after.size > before) {
+                val afterPaths = _uiState.value.volumes.map { it.dir.absolutePath }.toSet()
+                val added = afterPaths - before
+                val removed = before - afterPaths
+                val curPath = _uiState.value.currentVolume?.dir?.absolutePath
+                if (curPath != null && curPath in removed) {
+                    openVolume(_uiState.value.volumes.firstOrNull() ?: return@addListener)
+                    postMessage("存储设备已移除，已切回本机存储")
+                } else if (added.isNotEmpty()) {
                     postMessage("检测到新存储设备")
-                } else if (after.size < before) {
-                    val cur = _uiState.value.currentVolume
-                    if (cur != null && after.none { it.dir.absolutePath == cur.dir.absolutePath }) {
-                        openVolume(after.firstOrNull() ?: return@addListener)
-                        postMessage("存储设备已移除，已切回本机存储")
-                    } else {
-                        postMessage("存储设备已移除")
-                    }
+                } else if (removed.isNotEmpty()) {
+                    postMessage("存储设备已移除")
                 }
             }
         }.getOrNull()
@@ -304,7 +305,10 @@ class FileViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectAll(selected: Boolean) = _uiState.update { s ->
-        val all = s.entries.map { it.file.absolutePath }.toSet()
+        // 全选作用于当前可见列表：分类视图（图片/视频等）= categoryItems，目录视图 = entries。
+        // 此前固定用 entries，分类视图下全选会错选上一次浏览目录的内容，随后删除将删错文件
+        val all = (if (s.category != null) s.categoryItems else s.entries)
+            .map { it.file.absolutePath }.toSet()
         s.copy(selection = if (selected) s.selection + all else s.selection - all)
     }
 
@@ -404,12 +408,19 @@ class FileViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 当前选中集对应的现存文件（目录视图与分类视图通用；已不存在的路径自动剔除防误删） */
+    private fun selectionFiles(s: FilesUiState): List<File> =
+        s.selection.map { File(it) }.filter { it.exists() }
+
     /** 删除选中的条目（UI 确认后调用；目录递归走 FileOps 回退链） */
     fun deleteSelected() {
         val s = _uiState.value
         if (s.selection.isEmpty() || _opState.value.running) return
-        val targets = s.entries.filter { it.file.absolutePath in s.selection }.map { it.file }
-        if (targets.isEmpty()) return
+        val targets = selectionFiles(s)
+        if (targets.isEmpty()) {
+            _uiState.update { it.copy(selection = emptySet(), message = "所选文件已不存在，已清除选择") }
+            return
+        }
         _uiState.update { it.copy(selection = emptySet()) }
         startOp("正在删除") {
             var done = 0
@@ -456,8 +467,11 @@ class FileViewModel(app: Application) : AndroidViewModel(app) {
     fun startTransfer(mode: TransferMode, targetDir: File) {
         val s = _uiState.value
         if (s.selection.isEmpty() || _opState.value.running) return
-        val sources = s.entries.filter { it.file.absolutePath in s.selection }.map { it.file }
-        if (sources.isEmpty()) return
+        val sources = selectionFiles(s)
+        if (sources.isEmpty()) {
+            _uiState.update { it.copy(selection = emptySet(), message = "所选文件已不存在，已清除选择") }
+            return
+        }
         if (mode == TransferMode.MOVE && targetDir.absolutePath == s.currentDir?.absolutePath) {
             postMessage("目标目录与当前目录相同")
             return

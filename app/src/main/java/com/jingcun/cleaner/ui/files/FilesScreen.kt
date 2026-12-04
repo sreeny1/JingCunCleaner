@@ -207,9 +207,10 @@ fun FilesScreen(isWide: Boolean = false) {
                     onMove = { dirPickerMode = TransferMode.MOVE },
                     onDelete = { showDeleteConfirm = true },
                     onRename = {
-                        // 单选时可直接重命名
+                        // 单选时可直接重命名；分类视图下选中项不在 entries，按路径兜底构造
                         val path = state.selection.firstOrNull()
                         val entry = state.entries.firstOrNull { it.file.absolutePath == path }
+                            ?: path?.let { FileEntry.of(File(it)) }
                         if (state.selection.size == 1 && entry != null) renameTarget = entry
                     },
                     onSelectAll = { vm.selectAll(true) },

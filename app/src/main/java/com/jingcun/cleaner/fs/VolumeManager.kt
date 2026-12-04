@@ -63,7 +63,9 @@ class VolumeManager(context: Context) {
     private val volumeCallbackRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun ensureCallbackRegistered() {
-        if (!volumeCallbackRegistered.compareAndSet(false, true)) return
+        // 注册成功才置位：首次注册抛异常（如 ROM 限制）时下次 addListener 可重试，
+        // 否则热插拔监听将永久失效
+        if (volumeCallbackRegistered.get()) return
         runCatching {
             sm.registerStorageVolumeCallback(mainExecutor, object : StorageManager.StorageVolumeCallback() {
                 override fun onStateChanged(volume: StorageVolume) {
@@ -71,6 +73,7 @@ class VolumeManager(context: Context) {
                     listeners.forEach { runCatching { it() } }
                 }
             })
+            volumeCallbackRegistered.set(true)
         }
     }
 

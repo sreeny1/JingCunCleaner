@@ -2,7 +2,7 @@
 
 > 面向 Android 车机、平板、手机的文件管理器：本地存储 + U盘/SD 卡即插即用 + 全网最强的 APK 工具链。v4.0 起按[文件管理器规划](docs/FILE_MANAGER_PLAN.md)分期演进，APK 归纳/提取能力全部保留。
 
-- 当前版本：**v4.0.0**（versionCode=24，R8 瘦身版 APK ≤ 4MB）
+- 当前版本：**v4.0.1**（versionCode=25，R8 瘦身版 APK ≤ 4MB）
 - 最低系统：Android 12（API 31）
 - 目标系统：Android 16（API 36）
 - 界面框架：Jetpack Compose + Material 3（蓝白科技风主题）
