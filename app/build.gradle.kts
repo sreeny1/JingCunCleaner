@@ -12,8 +12,8 @@ android {
         applicationId = "com.jingcun.cleaner"
         minSdk = 31
         targetSdk = 36
-        versionCode = 25
-        versionName = "4.0.1"
+        versionCode = 26
+        versionName = "4.1.0"
     }
 
     signingConfigs {

@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -369,24 +371,60 @@ fun OrganizeScreen() {
         )
     }
 
-    // 清理旧版本确认框：说明保留策略与示例，明确不可恢复
+    // 清理旧版本确认框：完整列出待删除的旧版本文件（按应用分组，标明保留版本），
+    // 删除前用户可逐一核对；明确不可恢复
     if (showCleanOldConfirm) {
         val oldTotal = oldGroups.sumOf { it.oldCount }
-        val preview = oldGroups.take(3).joinToString("、") { g ->
-            "${g.appName} 保留 ${g.keep.versionName.ifBlank { "v${g.keep.versionCode}" }}"
-        }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showCleanOldConfirm = false },
-            title = { Text("清理旧版本", fontWeight = FontWeight.Bold) },
+            title = { Text("清理旧版本（$oldTotal 个文件）", fontWeight = FontWeight.Bold) },
             text = {
-                Text(
-                    "「${ApkOrganizer.TARGET_DIR_NAME}」目录内同一应用存在多个版本。" +
-                        "每个应用仅保留版本号最高的一个，删除其余 $oldTotal 个旧版本与冗余副本" +
-                        (if (preview.isNotBlank()) "（如：$preview）" else "") +
-                        "。\n\n损坏包、XAPK 容器不参与清理；删除前逐个复验包名与版本；删除后不可恢复。" +
-                        "卓易通等兼容环境删除可能受限，失败项会如实提示。",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Column(modifier = Modifier.height(320.dp)) {
+                    Text(
+                        "「${ApkOrganizer.TARGET_DIR_NAME}」目录内同一应用仅保留版本号最高的一个，以下为将删除的旧版本与冗余副本：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        oldGroups.forEach { g ->
+                            Text(
+                                "${g.appName}（保留 ${g.keep.versionName.ifBlank { "v${g.keep.versionCode}" }}）",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            g.olds.forEach { o ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "└ ${o.targetName}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        formatBytes(o.size),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "损坏包、XAPK 容器不参与清理；删除前逐个复验包名与版本；删除后不可恢复。" +
+                            "卓易通等兼容环境删除可能受限，失败项会如实提示。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {

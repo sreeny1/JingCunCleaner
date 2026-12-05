@@ -5,6 +5,7 @@ package com.jingcun.cleaner.ui.files
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.defaultMinSize
@@ -57,8 +58,6 @@ import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -85,10 +84,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.jingcun.cleaner.apk.ApkOrganizer
@@ -183,7 +184,7 @@ fun FilesScreen(isWide: Boolean = false) {
     var fileActionTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var dirPickerMode by remember { mutableStateOf<TransferMode?>(null) }
-    var showSortMenu by remember { mutableStateOf(false) }
+    var showSortPanel by remember { mutableStateOf(false) }
 
     // 条目点击：多选模式下为切换选中；普通模式下目录进入/文件弹操作菜单
     val entryTap: (FileEntry) -> Unit = { entry ->
@@ -213,7 +214,15 @@ fun FilesScreen(isWide: Boolean = false) {
                             ?: path?.let { FileEntry.of(File(it)) }
                         if (state.selection.size == 1 && entry != null) renameTarget = entry
                     },
-                    onSelectAll = { vm.selectAll(true) },
+                    onSelectAll = {
+                        // APK 分类数据在 ApkViewModel（organizeState.apks），需显式路径全选；
+                        // 其余分类/目录走 uiState 内的 entries/categoryItems
+                        if (state.category == FileCategory.APK) {
+                            vm.selectPaths(organizeState.apks.map { it.sourceFile.absolutePath }, true)
+                        } else {
+                            vm.selectAll(true)
+                        }
+                    },
                     onClear = { vm.clearSelection() },
                 )
             }
@@ -259,19 +268,26 @@ fun FilesScreen(isWide: Boolean = false) {
                     // 顶部操作条：标题 + 排序/视图/新建/刷新
                     FilesHeader(
                         title = state.currentVolume?.name ?: "文件",
-                        sortMode = state.sortMode,
-                        sortAsc = state.sortAsc,
-                        showHidden = state.showHidden,
                         gridView = state.gridView,
                         selectionCount = state.selection.size,
-                        showSortMenu = showSortMenu,
-                        onSortMenuChange = { showSortMenu = it },
-                        onSort = { vm.toggleSort(it) },
-                        onToggleHidden = { vm.toggleHidden() },
+                        sortPanelShown = showSortPanel,
+                        onToggleSortPanel = { showSortPanel = !showSortPanel },
                         onToggleGrid = { vm.toggleGrid() },
                         onNewFolder = { showNewFolder = true },
                         onRefresh = { vm.refresh() },
                     )
+                    // 内联排序条（无弹窗）：部分车机 ROM 对 PopupWindow 支持差（菜单不显示/秒关），
+                    // 内联组件点击即生效、列表实时重排，任何 ROM 上都可靠
+                    if (showSortPanel) {
+                        SortPanel(
+                            sortMode = state.sortMode,
+                            sortAsc = state.sortAsc,
+                            showHidden = state.showHidden,
+                            onSort = { vm.toggleSort(it) },
+                            onToggleHidden = { vm.toggleHidden() },
+                            onDismiss = { showSortPanel = false },
+                        )
+                    }
                     // 分类快捷入口
                     CategoryChipsRow(
                         current = state.category,
@@ -285,24 +301,70 @@ fun FilesScreen(isWide: Boolean = false) {
                         )
                     }
 
-                    val contentModifier = Modifier.fillMaxSize()
                     when {
-                        state.category == FileCategory.APK -> ApkCategoryList(
-                            apks = organizeState.apks,
-                            scanning = organizeState.phase == com.jingcun.cleaner.ui.OrganizePhase.SCANNING,
-                            emptyHint = organizeState.message.ifBlank { "未找到 APK 文件" },
-                            onInstall = { apkVm.installApkFile(it.sourceFile) },
-                        )
-                        state.category != null -> CategoryList(
-                            entries = state.categoryItems,
-                            loading = state.loading,
-                            onFileTap = { fileActionTarget = it },
-                        )
+                        state.category == FileCategory.APK -> {
+                            // 安装包分类数据来自 ApkViewModel（organizeState.apks），
+                            // 此前不参与排序/网格——现按当前排序模式排序并支持网格视图
+                            val sortedApks = remember(organizeState.apks, state.sortMode, state.sortAsc) {
+                                sortApks(organizeState.apks, state.sortMode, state.sortAsc)
+                            }
+                            if (state.gridView) {
+                                ApkCategoryGrid(
+                                    apks = sortedApks,
+                                    scanning = organizeState.phase == com.jingcun.cleaner.ui.OrganizePhase.SCANNING,
+                                    emptyHint = organizeState.message.ifBlank { "未找到 APK 文件" },
+                                    selection = state.selection,
+                                    apkVm = apkVm,
+                                    onTap = { apk ->
+                                        if (state.selection.isNotEmpty()) vm.toggleSelect(apk.sourceFile.absolutePath)
+                                        else apkVm.installApkFile(apk.sourceFile)
+                                    },
+                                    onToggleSelect = { vm.toggleSelect(it) },
+                                )
+                            } else {
+                                ApkCategoryList(
+                                    apks = sortedApks,
+                                    scanning = organizeState.phase == com.jingcun.cleaner.ui.OrganizePhase.SCANNING,
+                                    emptyHint = organizeState.message.ifBlank { "未找到 APK 文件" },
+                                    selection = state.selection,
+                                    apkVm = apkVm,
+                                    onTap = { apk ->
+                                        if (state.selection.isNotEmpty()) vm.toggleSelect(apk.sourceFile.absolutePath)
+                                        else apkVm.installApkFile(apk.sourceFile)
+                                    },
+                                    onToggleSelect = { vm.toggleSelect(it) },
+                                )
+                            }
+                        }
+                        state.category != null -> if (state.gridView) {
+                            CategoryGrid(
+                                entries = state.categoryItems,
+                                loading = state.loading,
+                                selection = state.selection,
+                                onFileTap = { e ->
+                                    if (state.selection.isNotEmpty()) vm.toggleSelect(e.file.absolutePath)
+                                    else fileActionTarget = e
+                                },
+                                onToggleSelect = { vm.toggleSelect(it) },
+                            )
+                        } else {
+                            CategoryList(
+                                entries = state.categoryItems,
+                                loading = state.loading,
+                                selection = state.selection,
+                                onFileTap = { e ->
+                                    if (state.selection.isNotEmpty()) vm.toggleSelect(e.file.absolutePath)
+                                    else fileActionTarget = e
+                                },
+                                onToggleSelect = { vm.toggleSelect(it) },
+                            )
+                        }
                         else -> if (state.gridView) {
                             EntryGrid(
                                 entries = state.entries,
                                 loading = state.loading,
                                 selection = state.selection,
+                                apkVm = apkVm,
                                 onDirTap = { entryTap(it) },
                                 onFileTap = { entryTap(it) },
                                 onToggleSelect = { vm.toggleSelect(it.file.absolutePath) },
@@ -312,6 +374,7 @@ fun FilesScreen(isWide: Boolean = false) {
                                 entries = state.entries,
                                 loading = state.loading,
                                 selection = state.selection,
+                                apkVm = apkVm,
                                 onDirTap = { entryTap(it) },
                                 onFileTap = { entryTap(it) },
                                 onToggleSelect = { vm.toggleSelect(it.file.absolutePath) },
@@ -391,6 +454,12 @@ fun FilesScreen(isWide: Boolean = false) {
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (entry.name.endsWith(".apk", ignoreCase = true)) {
+                        TextButton(onClick = {
+                            fileActionTarget = null
+                            apkVm.installApkFile(entry.file)
+                        }) { Text("安装") }
+                    }
                     TextButton(onClick = {
                         fileActionTarget = null
                         renameTarget = entry
@@ -493,15 +562,10 @@ fun FilesScreen(isWide: Boolean = false) {
 @Composable
 private fun FilesHeader(
     title: String,
-    sortMode: SortMode,
-    sortAsc: Boolean,
-    showHidden: Boolean,
     gridView: Boolean,
     selectionCount: Int,
-    showSortMenu: Boolean,
-    onSortMenuChange: (Boolean) -> Unit,
-    onSort: (SortMode) -> Unit,
-    onToggleHidden: () -> Unit,
+    sortPanelShown: Boolean,
+    onToggleSortPanel: () -> Unit,
     onToggleGrid: () -> Unit,
     onNewFolder: () -> Unit,
     onRefresh: () -> Unit,
@@ -526,23 +590,14 @@ private fun FilesHeader(
             )
             Spacer(Modifier.width(8.dp))
         }
-        // 排序菜单
-        Box {
-            IconButton52(onClick = { onSortMenuChange(true) }) {
-                Icon(Icons.Filled.Sort, contentDescription = "排序")
-            }
-            DropdownMenu(expanded = showSortMenu, onDismissRequest = { onSortMenuChange(false) }) {
-                SortMode.entries.forEach { mode ->
-                    DropdownMenuItem(
-                        text = { Text(mode.title + if (sortMode == mode) (if (sortAsc) " ↑" else " ↓") else "") },
-                        onClick = { onSort(mode); onSortMenuChange(false) },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text(if (showHidden) "隐藏文件：开（点击关闭）" else "隐藏文件：关（点击开启）") },
-                    onClick = { onToggleHidden(); onSortMenuChange(false) },
-                )
-            }
+        // 排序：点击展开/收起内联排序条（不使用弹窗菜单，车机兼容性最好）
+        IconButton52(onClick = onToggleSortPanel) {
+            Icon(
+                Icons.Filled.Sort,
+                contentDescription = if (sortPanelShown) "收起排序" else "排序",
+                tint = if (sortPanelShown) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         IconButton52(onClick = onToggleGrid) {
             Icon(
@@ -555,6 +610,54 @@ private fun FilesHeader(
         }
         IconButton52(onClick = onRefresh) {
             Icon(Icons.Filled.Refresh, contentDescription = "刷新")
+        }
+    }
+}
+
+/**
+ * 内联排序条：名称/时间/大小/类型 + 隐藏文件开关。
+ * 点击立即生效（列表实时重排），「完成」或再次点击排序图标收起。
+ */
+@Composable
+private fun SortPanel(
+    sortMode: SortMode,
+    sortAsc: Boolean,
+    showHidden: Boolean,
+    onSort: (SortMode) -> Unit,
+    onToggleHidden: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SortMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = sortMode == mode,
+                        onClick = {
+                            // 同模式再点一次 = 切换升降序（toggleSort 语义），其他模式直接切换
+                            onSort(mode)
+                        },
+                        label = { Text(mode.title + if (sortMode == mode) (if (sortAsc) " ↑" else " ↓") else "") },
+                    )
+                }
+                FilterChip(
+                    selected = showHidden,
+                    onClick = onToggleHidden,
+                    label = { Text("隐藏文件") },
+                )
+            }
+            TextButton(onClick = onDismiss) { Text("完成") }
         }
     }
 }
@@ -779,6 +882,7 @@ private fun EntryList(
     entries: List<FileEntry>,
     loading: Boolean,
     selection: Set<String>,
+    apkVm: ApkViewModel,
     onDirTap: (FileEntry) -> Unit,
     onFileTap: (FileEntry) -> Unit,
     onToggleSelect: (FileEntry) -> Unit,
@@ -796,6 +900,7 @@ private fun EntryList(
             EntryRow(
                 entry = e,
                 selected = e.file.absolutePath in selection,
+                apkVm = apkVm,
                 onClick = { if (e.isDir) onDirTap(e) else onFileTap(e) },
                 onLongPress = { onToggleSelect(e) },
             )
@@ -808,6 +913,7 @@ private fun EntryGrid(
     entries: List<FileEntry>,
     loading: Boolean,
     selection: Set<String>,
+    apkVm: ApkViewModel,
     onDirTap: (FileEntry) -> Unit,
     onFileTap: (FileEntry) -> Unit,
     onToggleSelect: (FileEntry) -> Unit,
@@ -820,8 +926,10 @@ private fun EntryGrid(
         EmptyState(icon = Icons.Filled.Folder, title = "空文件夹", desc = "在此目录下没有文件")
         return
     }
+    // Windows「大图标」风格：图标在上、名称在下，列宽自适应（宽屏自动多列，
+    // 手机 3-4 列，车机宽屏 6-10 列），替代此前 2 列大卡片
     LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+        columns = GridCells.Adaptive(110.dp),
         contentPadding = PaddingValues(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -830,6 +938,7 @@ private fun EntryGrid(
             EntryCell(
                 entry = e,
                 selected = e.file.absolutePath in selection,
+                apkVm = apkVm,
                 onClick = { if (e.isDir) onDirTap(e) else onFileTap(e) },
                 onLongPress = { onToggleSelect(e) },
             )
@@ -841,6 +950,7 @@ private fun EntryGrid(
 private fun EntryRow(
     entry: FileEntry,
     selected: Boolean,
+    apkVm: ApkViewModel,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
 ) {
@@ -856,7 +966,18 @@ private fun EntryRow(
                 .defaultMinSize(minHeight = 52.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(entryIcon(entry), contentDescription = null, tint = entryIconColor(entry), modifier = Modifier.size(24.dp))
+            if (entry.name.endsWith(".apk", ignoreCase = true)) {
+                // .apk 文件显示真实应用图标（解析失败回退系统机器人图标）
+                ApkAsyncIcon(
+                    path = entry.file.absolutePath,
+                    sizeBytes = entry.size,
+                    iconSize = 26.dp,
+                    cached = apkVm.cachedIconFor(entry.file.absolutePath, entry.size),
+                    load = { apkVm.loadIconFor(entry.file.absolutePath, entry.size) },
+                )
+            } else {
+                Icon(entryIcon(entry), contentDescription = null, tint = entryIconColor(entry), modifier = Modifier.size(24.dp))
+            }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -889,11 +1010,12 @@ private fun EntryRow(
 private fun EntryCell(
     entry: FileEntry,
     selected: Boolean,
+    apkVm: ApkViewModel,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             1.dp,
@@ -901,34 +1023,95 @@ private fun EntryCell(
         ),
         modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongPress),
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Icon(entryIcon(entry), contentDescription = null, tint = entryIconColor(entry), modifier = Modifier.size(34.dp))
-            Spacer(Modifier.height(8.dp))
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp)) {
+                if (entry.name.endsWith(".apk", ignoreCase = true)) {
+                    ApkAsyncIcon(
+                        path = entry.file.absolutePath,
+                        sizeBytes = entry.size,
+                        iconSize = 42.dp,
+                        cached = apkVm.cachedIconFor(entry.file.absolutePath, entry.size),
+                        load = { apkVm.loadIconFor(entry.file.absolutePath, entry.size) },
+                    )
+                } else {
+                    Icon(entryIcon(entry), contentDescription = null, tint = entryIconColor(entry), modifier = Modifier.size(40.dp))
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             Text(
                 entry.name,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 if (entry.isDir) "文件夹" else formatBytes(entry.size),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
         }
     }
 }
 
+/** APK 真实图标（异步解析渐进浮现；未解析完成时回退机器人图标） */
+@Composable
+private fun ApkAsyncIcon(
+    path: String,
+    sizeBytes: Long,
+    iconSize: Dp,
+    cached: ImageBitmap?,
+    load: suspend () -> ImageBitmap?,
+) {
+    val key = "$path:$sizeBytes"
+    var icon by remember(key) { mutableStateOf(cached) }
+    LaunchedEffect(key) { if (icon == null) icon = load() }
+    icon?.let { bmp ->
+        Image(
+            bitmap = bmp,
+            contentDescription = null,
+            modifier = Modifier.size(iconSize),
+        )
+    } ?: Icon(
+        Icons.Filled.Android,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(iconSize),
+    )
+}
+
 // ==================== 分类列表 ====================
+
+/** 安装包列表排序（APK 数据来自 ApkViewModel，与目录条目分开排序；纯文件列表，无目录优先） */
+private fun sortApks(
+    apks: List<ApkOrganizer.ApkInfo>,
+    mode: SortMode,
+    asc: Boolean,
+): List<ApkOrganizer.ApkInfo> {
+    val cmp: Comparator<ApkOrganizer.ApkInfo> = when (mode) {
+        SortMode.NAME -> compareBy { it.appName.ifBlank { it.targetName }.lowercase(Locale.ROOT) }
+        SortMode.TIME -> compareBy { runCatching { it.sourceFile.lastModified() }.getOrDefault(0L) }
+        SortMode.SIZE -> compareBy { it.size }
+        SortMode.TYPE -> compareBy { it.sourceFile.extension.lowercase(Locale.ROOT) }
+    }
+    return if (asc) apks.sortedWith(cmp) else apks.sortedWith(cmp.reversed())
+}
 
 @Composable
 private fun ApkCategoryList(
     apks: List<ApkOrganizer.ApkInfo>,
     scanning: Boolean,
     emptyHint: String,
-    onInstall: (ApkOrganizer.ApkInfo) -> Unit,
+    selection: Set<String>,
+    apkVm: ApkViewModel,
+    onTap: (ApkOrganizer.ApkInfo) -> Unit,
+    onToggleSelect: (String) -> Unit,
 ) {
     when {
         scanning && apks.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -945,44 +1128,167 @@ private fun ApkCategoryList(
         )
         else -> LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
             items(apks, key = { it.sourceFile.absolutePath }) { apk ->
-                Surface(
-                    onClick = { onInstall(apk) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.Transparent,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Filled.Android,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                apk.appName.ifBlank { apk.targetName },
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "v${apk.versionName} · ${formatBytes(apk.size)} · ${apk.volumeName.ifBlank { apk.sourceFile.parentFile?.name ?: "" }}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                        Text(
-                            "点击安装",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
+                ApkItemRow(
+                    apk = apk,
+                    selected = apk.sourceFile.absolutePath in selection,
+                    apkVm = apkVm,
+                    onClick = { onTap(apk) },
+                    onLongPress = { onToggleSelect(apk.sourceFile.absolutePath) },
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun ApkCategoryGrid(
+    apks: List<ApkOrganizer.ApkInfo>,
+    scanning: Boolean,
+    emptyHint: String,
+    selection: Set<String>,
+    apkVm: ApkViewModel,
+    onTap: (ApkOrganizer.ApkInfo) -> Unit,
+    onToggleSelect: (String) -> Unit,
+) {
+    when {
+        scanning && apks.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                LoadingIndicator()
+                Spacer(Modifier.height(12.dp))
+                Text("正在扫描所有存储卷中的 APK…", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        apks.isEmpty() -> EmptyState(
+            icon = Icons.Filled.Android,
+            title = "未找到安装包",
+            desc = emptyHint,
+        )
+        else -> LazyVerticalGrid(
+            columns = GridCells.Adaptive(110.dp),
+            contentPadding = PaddingValues(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            gridItems(apks, key = { it.sourceFile.absolutePath }) { apk ->
+                ApkItemTile(
+                    apk = apk,
+                    selected = apk.sourceFile.absolutePath in selection,
+                    apkVm = apkVm,
+                    onClick = { onTap(apk) },
+                    onLongPress = { onToggleSelect(apk.sourceFile.absolutePath) },
+                )
+            }
+        }
+    }
+}
+
+/** 安装包列表项：真实应用图标（异步渐进浮现）+ 应用名/版本/大小 + 多选支持 */
+@Composable
+private fun ApkItemRow(
+    apk: ApkOrganizer.ApkInfo,
+    selected: Boolean,
+    apkVm: ApkViewModel,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .combinedClickable(onClick = onClick, onLongClick = onLongPress)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .defaultMinSize(minHeight = 52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ApkAsyncIcon(
+                path = apk.sourceFile.absolutePath,
+                sizeBytes = apk.size,
+                iconSize = 30.dp,
+                cached = apkVm.cachedIconFor(apk.sourceFile.absolutePath, apk.size),
+                load = { apkVm.loadIconFor(apk.sourceFile.absolutePath, apk.size) },
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    apk.appName.ifBlank { apk.targetName },
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "v${apk.versionName} · ${formatBytes(apk.size)} · ${apk.volumeName.ifBlank { apk.sourceFile.parentFile?.name ?: "" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            if (selected) {
+                Icon(
+                    Icons.Filled.CheckCircle,
+                    contentDescription = "已选中",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+            } else {
+                Text(
+                    "点击安装",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+/** 安装包网格磁贴（Windows 大图标风）：应用图标在上、名称/版本在下 */
+@Composable
+private fun ApkItemTile(
+    apk: ApkOrganizer.ApkInfo,
+    selected: Boolean,
+    apkVm: ApkViewModel,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongPress),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp)) {
+                ApkAsyncIcon(
+                    path = apk.sourceFile.absolutePath,
+                    sizeBytes = apk.size,
+                    iconSize = 44.dp,
+                    cached = apkVm.cachedIconFor(apk.sourceFile.absolutePath, apk.size),
+                    load = { apkVm.loadIconFor(apk.sourceFile.absolutePath, apk.size) },
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                apk.appName.ifBlank { apk.targetName },
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "v${apk.versionName} · ${formatBytes(apk.size)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -991,7 +1297,9 @@ private fun ApkCategoryList(
 private fun CategoryList(
     entries: List<FileEntry>,
     loading: Boolean,
+    selection: Set<String>,
     onFileTap: (FileEntry) -> Unit,
+    onToggleSelect: (String) -> Unit,
 ) {
     if (loading && entries.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
@@ -1003,30 +1311,133 @@ private fun CategoryList(
     }
     LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
         items(entries, key = { it.file.absolutePath + it.lastModified }) { e ->
-            Surface(
+            CategoryItemRow(
+                entry = e,
+                selected = e.file.absolutePath in selection,
                 onClick = { onFileTap(e) },
-                shape = RoundedCornerShape(12.dp),
-                color = Color.Transparent,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp).defaultMinSize(minHeight = 52.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(entryIcon(e), contentDescription = null, tint = entryIconColor(e), modifier = Modifier.size(24.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(e.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            "${formatBytes(e.size)} · ${e.file.parent ?: ""}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                onLongPress = { onToggleSelect(e.file.absolutePath) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CategoryGrid(
+    entries: List<FileEntry>,
+    loading: Boolean,
+    selection: Set<String>,
+    onFileTap: (FileEntry) -> Unit,
+    onToggleSelect: (String) -> Unit,
+) {
+    if (loading && entries.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
+        return
+    }
+    if (entries.isEmpty()) {
+        EmptyState(icon = Icons.Filled.InsertDriveFile, title = "暂无文件", desc = "此分类下没有文件")
+        return
+    }
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(110.dp),
+        contentPadding = PaddingValues(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        gridItems(entries, key = { it.file.absolutePath + it.lastModified }) { e ->
+            CategoryItemTile(
+                entry = e,
+                selected = e.file.absolutePath in selection,
+                onClick = { onFileTap(e) },
+                onLongPress = { onToggleSelect(e.file.absolutePath) },
+            )
+        }
+    }
+}
+
+/** 分类条目（图片/视频/音频/文档/下载）：长按多选 + 选中高亮 */
+@Composable
+private fun CategoryItemRow(
+    entry: FileEntry,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .combinedClickable(onClick = onClick, onLongClick = onLongPress)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .defaultMinSize(minHeight = 52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(entryIcon(entry), contentDescription = null, tint = entryIconColor(entry), modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(entry.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${formatBytes(entry.size)} · ${entry.file.parent ?: ""}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+            if (selected) {
+                Icon(
+                    Icons.Filled.CheckCircle,
+                    contentDescription = "已选中",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 分类条目网格磁贴（Windows 大图标风） */
+@Composable
+private fun CategoryItemTile(
+    entry: FileEntry,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongPress),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(46.dp)) {
+                Icon(entryIcon(entry), contentDescription = null, tint = entryIconColor(entry), modifier = Modifier.size(40.dp))
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                entry.name,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                formatBytes(entry.size),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
         }
     }
 }

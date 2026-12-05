@@ -314,6 +314,11 @@ class FileViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearSelection() = _uiState.update { it.copy(selection = emptySet()) }
 
+    /** 勾选一组显式路径（APK 分类等 UI 层数据源使用；selected=false 时从选中集移除） */
+    fun selectPaths(paths: Collection<String>, selected: Boolean) = _uiState.update { s ->
+        s.copy(selection = if (selected) s.selection + paths else s.selection - paths)
+    }
+
     // ---- 分类快捷入口 ----
 
     /** 显示分类（APK 分类由 UI 层接 ApkViewModel，此处处理 MediaStore 五类） */

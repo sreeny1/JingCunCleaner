@@ -485,6 +485,23 @@ class ApkViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
+    /** 同步取缓存图标（路径+大小键；文件页目录浏览中的 .apk 文件使用） */
+    fun cachedIconFor(path: String, size: Long): ImageBitmap? = iconCache["$path:$size"]
+
+    /** 异步解析 APK 图标（路径+大小键，与归纳/APK库共用同一缓存，同文件不重复解析） */
+    suspend fun loadIconFor(path: String, size: Long): ImageBitmap? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val key = "$path:$size"
+            iconLock.withLock {
+                if (iconCache.containsKey(key)) return@withLock iconCache[key]
+                val bmp = runCatching {
+                    apkOrganizer.loadApkIcon(java.io.File(path))?.let { drawableToImageBitmap(it) }
+                }.getOrNull()
+                iconCache[key] = bmp
+                bmp
+            }
+        }
+
     /** 从 APK 库安装：调起系统安装器（需「安装未知应用」权限，未授权时提示） */
     fun installApkFromLibrary(apk: ApkOrganizer.ApkInfo) {
         when (updateInstaller.install(apk.sourceFile)) {
